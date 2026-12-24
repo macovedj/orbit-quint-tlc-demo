@@ -1,0 +1,4 @@
+.tmp/
+jdk/
+.DS_Store
+node_modules/

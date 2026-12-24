@@ -1,0 +1,692 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Quint + TLC Workbench — Orbit Alerts &amp; Protocol</title>
+    <style>
+      :root {
+        --bg: #0f1218;
+        --panel: #161a23;
+        --panel-2: #1e2431;
+        --border: #2a3242;
+        --fg: #e7ebf3;
+        --muted: #93a0b8;
+        --accent: #7aa2f7;
+        --ok: #4ade80;
+        --ok-bg: rgba(74, 222, 128, 0.12);
+        --warn: #facc15;
+        --warn-bg: rgba(250, 204, 21, 0.12);
+        --bad: #f87171;
+        --bad-bg: rgba(248, 113, 113, 0.12);
+        --diff-bg: rgba(122, 162, 247, 0.15);
+        --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      }
+      html[data-theme="light"] {
+        --bg: #f6f7fa;
+        --panel: #ffffff;
+        --panel-2: #eef1f6;
+        --border: #d5dce8;
+        --fg: #182030;
+        --muted: #5a657c;
+        --accent: #2563eb;
+        --ok: #15803d;
+        --ok-bg: rgba(21, 128, 61, 0.1);
+        --warn: #a16207;
+        --warn-bg: rgba(161, 98, 7, 0.1);
+        --bad: #dc2626;
+        --bad-bg: rgba(220, 38, 38, 0.1);
+        --diff-bg: rgba(37, 99, 235, 0.1);
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: var(--sans);
+        background: var(--bg);
+        color: var(--fg);
+        font-size: 13px;
+        line-height: 1.45;
+      }
+      header {
+        position: sticky;
+        top: 0;
+        z-index: 20;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        padding: 10px 14px;
+        background: var(--panel);
+        border-bottom: 1px solid var(--border);
+      }
+      .title { font-weight: 700; font-size: 14px; letter-spacing: -0.01em; }
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 2px 9px;
+        border-radius: 999px;
+        font-family: var(--mono);
+        font-size: 11px;
+        background: var(--panel-2);
+        border: 1px solid var(--border);
+        color: var(--muted);
+      }
+      .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
+      .dot.live { background: var(--ok); }
+      .spacer { flex: 1; }
+      .toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        padding: 10px 14px;
+        background: var(--panel);
+        border-bottom: 1px solid var(--border);
+      }
+      label.field {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 11px;
+        color: var(--muted);
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+      }
+      select, input[type="number"] {
+        font: inherit;
+        font-family: var(--mono);
+        font-size: 12px;
+        text-transform: none;
+        letter-spacing: 0;
+        color: var(--fg);
+        background: var(--panel-2);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 5px 8px;
+      }
+      button {
+        font: inherit;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--fg);
+        background: var(--panel-2);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 6px 11px;
+        cursor: pointer;
+      }
+      button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+      button:disabled { opacity: 0.55; cursor: progress; }
+      button.primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #fff;
+      }
+      button.primary:hover:not(:disabled) { filter: brightness(1.08); color: #fff; }
+      main {
+        display: grid;
+        grid-template-columns: minmax(240px, 290px) 1fr;
+        gap: 12px;
+        padding: 12px 14px 28px;
+      }
+      @media (max-width: 780px) {
+        main { grid-template-columns: 1fr; }
+      }
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        overflow: hidden;
+      }
+      .card h2 {
+        margin: 0;
+        padding: 8px 12px;
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--muted);
+        border-bottom: 1px solid var(--border);
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+      }
+      .list { padding: 6px; display: flex; flex-direction: column; gap: 3px; max-height: 75vh; overflow: auto; }
+      .section-label {
+        font-size: 10px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--muted);
+        padding: 8px 6px 3px;
+      }
+      .item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        width: 100%;
+        text-align: left;
+        padding: 6px 8px;
+        border-radius: 6px;
+        border: 1px solid transparent;
+        background: transparent;
+        font-family: var(--mono);
+        font-size: 11.5px;
+        font-weight: 500;
+      }
+      .item:hover { background: var(--panel-2); border-color: var(--border); color: var(--fg); }
+      .item.active { background: var(--diff-bg); border-color: var(--accent); color: var(--fg); }
+      .badge {
+        font-size: 10px;
+        padding: 1px 6px;
+        border-radius: 4px;
+        background: var(--panel-2);
+        color: var(--muted);
+        font-family: var(--mono);
+      }
+      .badge.alerts { background: var(--warn-bg); color: var(--warn); }
+      .badge.privacy { background: var(--diff-bg); color: var(--accent); }
+      .badge.ok { background: var(--ok-bg); color: var(--ok); }
+      .badge.bad { background: var(--bad-bg); color: var(--bad); }
+      .loc { color: var(--muted); font-size: 11px; flex-shrink: 0; }
+      .verdict-bar {
+        padding: 12px 14px;
+        border-bottom: 1px solid var(--border);
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+      .verdict-bar.ok { background: var(--ok-bg); }
+      .verdict-bar.bad { background: var(--bad-bg); }
+      .status-ok { color: var(--ok); font-weight: 700; }
+      .status-bad { color: var(--bad); font-weight: 700; }
+      .stats-row { display: flex; flex-wrap: wrap; gap: 6px; }
+      .alert-box {
+        margin: 12px 14px 0;
+        padding: 10px 12px;
+        border-radius: 7px;
+        border: 1px solid var(--bad);
+        background: var(--bad-bg);
+      }
+      .alert-box h3 {
+        margin: 0 0 8px;
+        font-size: 12px;
+        color: var(--bad);
+        display: flex;
+        justify-content: space-between;
+      }
+      .alert-cards {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        gap: 8px;
+      }
+      .alert-item {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 8px 10px;
+        font-family: var(--mono);
+        font-size: 11.5px;
+      }
+      .steps { display: flex; flex-direction: column; }
+      .step {
+        padding: 10px 14px;
+        border-bottom: 1px solid var(--border);
+        cursor: pointer;
+        transition: background 0.1s;
+      }
+      .step:last-child { border-bottom: 0; }
+      .step:hover { background: var(--panel-2); }
+      .step.violated { border-left: 3px solid var(--bad); background: rgba(248, 113, 113, 0.05); }
+      .step-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 6px;
+        font-family: var(--mono);
+        font-size: 12px;
+      }
+      .step-action { font-weight: 700; color: var(--accent); }
+      .state-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+        gap: 6px;
+        font-family: var(--mono);
+        font-size: 11px;
+      }
+      .kv {
+        padding: 5px 8px;
+        border-radius: 5px;
+        background: var(--panel-2);
+        border: 1px solid var(--border);
+        word-break: break-word;
+      }
+      .kv.changed { background: var(--diff-bg); border-color: var(--accent); }
+      .kv .k { color: var(--muted); display: block; font-size: 10px; margin-bottom: 2px; }
+      details.raw {
+        border-top: 1px solid var(--border);
+        padding: 8px 14px;
+      }
+      details.raw summary {
+        cursor: pointer;
+        color: var(--muted);
+        font-size: 11.5px;
+        font-family: var(--mono);
+      }
+      pre.log {
+        margin: 8px 0 0;
+        padding: 10px;
+        border-radius: 6px;
+        background: var(--bg);
+        border: 1px solid var(--border);
+        font-family: var(--mono);
+        font-size: 11px;
+        color: var(--muted);
+        max-height: 240px;
+        overflow: auto;
+        white-space: pre-wrap;
+      }
+      .empty { padding: 18px 14px; color: var(--muted); }
+      .hint { font-size: 12px; color: var(--muted); padding: 8px 14px; border-bottom: 1px solid var(--border); }
+    </style>
+  </head>
+  <body>
+    <header>
+      <span class="title">Quint + TLC Workbench</span>
+      <span class="pill">
+        <span class="dot live"></span>
+        <span id="runtime-pill">Java 21 WASI JIT · tla2tools.jar</span>
+      </span>
+      <span class="pill" id="bridge-pill">
+        <span class="dot" id="bridge-dot"></span>
+        <span id="bridge-status">Standalone Preview (Bridge listening)</span>
+      </span>
+      <span class="spacer"></span>
+      <button id="btn-replay" title="Replay ITF traces against Orbit's real OfficeRoom Durable Object">Replay Real Worker</button>
+    </header>
+
+    <div class="toolbar">
+      <label class="field">
+        Module
+        <select id="sel-module">
+          <option value="orbitAsBuilt">orbitAsBuilt (a40b114 · buggy)</option>
+          <option value="orbitRepaired">orbitRepaired (all 6 fixes)</option>
+        </select>
+      </label>
+      <label class="field">
+        Invariant
+        <select id="sel-invariant"></select>
+      </label>
+      <label class="field">
+        Mode
+        <select id="sel-mode">
+          <option value="bfs">BFS (shortest CEX)</option>
+          <option value="dfid">DFID (bounded exhaustive)</option>
+          <option value="simulate">Simulate (random)</option>
+        </select>
+      </label>
+      <label class="field" id="depth-wrap">
+        Depth
+        <input id="inp-depth" type="number" min="1" max="8" value="4" style="width: 58px" />
+      </label>
+      <button class="primary" id="btn-verify">Verify with TLC</button>
+    </div>
+
+    <main>
+      <section class="card">
+        <h2>
+          <span>specs/orbit.qnt</span>
+          <span id="spec-meta">loading…</span>
+        </h2>
+        <div class="list" id="outline">
+          <div class="empty">Loading Orbit Quint specification…</div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>
+          <span>TLC Verification &amp; Counterexample Explorer</span>
+          <span id="run-tag">idle</span>
+        </h2>
+        <div class="hint" id="inv-desc">
+          Select an invariant and click <b>Verify with TLC</b> to model-check <code>specs/orbit.qnt</code> (including all <code>oneOf()</code> nondeterminism) using <code>tla2tools.jar</code> on Java 21 WASI JIT.
+        </div>
+        <div id="verdict-wrap"></div>
+        <div id="alert-wrap"></div>
+        <div class="steps" id="trace-steps"></div>
+        <div id="replay-wrap"></div>
+        <details class="raw" id="raw-details" style="display: none">
+          <summary>Raw TLC output</summary>
+          <pre class="log" id="raw-log"></pre>
+        </details>
+      </section>
+    </main>
+
+    <script>
+      const PROTOCOL = "edit-editor-bridge";
+      const VERSION = 1;
+
+      const state = {
+        specPath: "specs/orbit.qnt",
+        invariants: [],
+        symbols: [],
+        reqId: 0,
+        lastResult: null,
+      };
+
+      const PRIORITY_VARS = [
+        "act",
+        "pushEvents",
+        "nearbyDeliveries",
+        "signalRelays",
+        "staleOfferApplied",
+        "peersById",
+        "sessions",
+        "clients",
+        "media",
+      ];
+
+      const els = {
+        selModule: document.getElementById("sel-module"),
+        selInvariant: document.getElementById("sel-invariant"),
+        selMode: document.getElementById("sel-mode"),
+        inpDepth: document.getElementById("inp-depth"),
+        btnVerify: document.getElementById("btn-verify"),
+        btnReplay: document.getElementById("btn-replay"),
+        specMeta: document.getElementById("spec-meta"),
+        outline: document.getElementById("outline"),
+        runTag: document.getElementById("run-tag"),
+        invDesc: document.getElementById("inv-desc"),
+        verdictWrap: document.getElementById("verdict-wrap"),
+        alertWrap: document.getElementById("alert-wrap"),
+        traceSteps: document.getElementById("trace-steps"),
+        replayWrap: document.getElementById("replay-wrap"),
+        rawDetails: document.getElementById("raw-details"),
+        rawLog: document.getElementById("raw-log"),
+        runtimePill: document.getElementById("runtime-pill"),
+        bridgeDot: document.getElementById("bridge-dot"),
+        bridgeStatus: document.getElementById("bridge-status"),
+      };
+
+      function esc(s) {
+        return String(s ?? "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;");
+      }
+
+      function findLine(name, fallback = 1) {
+        const hit = state.symbols.find((s) => s.name === name);
+        return hit ? hit.line : fallback;
+      }
+
+      function reveal(line) {
+        const id = `qnt-${++state.reqId}`;
+        window.parent.postMessage(
+          {
+            protocol: PROTOCOL,
+            version: VERSION,
+            type: "reveal",
+            id,
+            path: state.specPath,
+            line,
+            column: 1,
+          },
+          "*",
+        );
+      }
+
+      function updateInvDesc() {
+        const inv = state.invariants.find((i) => i.name === els.selInvariant.value);
+        if (inv) {
+          els.invDesc.innerHTML = `<span class="badge ${esc(inv.group)}">${esc(inv.group)}</span> <b>${esc(inv.name)}</b> — ${esc(inv.summary)}`;
+        }
+      }
+
+      function renderOutline() {
+        const activeInv = els.selInvariant.value;
+        const invHtml = state.invariants
+          .map((inv) => {
+            const line = findLine(inv.name, 1);
+            const active = inv.name === activeInv ? " active" : "";
+            return `<button class="item${active}" data-inv="${esc(inv.name)}" data-line="${line}">
+              <span><span class="badge ${esc(inv.group)}">${esc(inv.group)}</span> ${esc(inv.name)}</span>
+              <span class="loc">L${line}</span>
+            </button>`;
+          })
+          .join("");
+
+        const actions = state.symbols.filter((s) => s.kind === "action");
+        const actHtml = actions
+          .map(
+            (a) => `<button class="item" data-line="${a.line}">
+              <span><span class="badge">act</span> ${esc(a.name)}</span>
+              <span class="loc">L${a.line}</span>
+            </button>`,
+          )
+          .join("");
+
+        els.outline.innerHTML = `
+          <div class="section-label">Invariants (${state.invariants.length})</div>
+          ${invHtml}
+          <div class="section-label">Actions (${actions.length})</div>
+          ${actHtml}
+        `;
+
+        els.outline.querySelectorAll("button.item").forEach((btn) => {
+          btn.onclick = () => {
+            const inv = btn.dataset.inv;
+            const line = Number(btn.dataset.line || 1);
+            if (inv) {
+              els.selInvariant.value = inv;
+              updateInvDesc();
+              renderOutline();
+            }
+            reveal(line);
+          };
+        });
+      }
+
+      function renderResult(res) {
+        state.lastResult = res;
+        els.runTag.textContent = `${res.module} · ${res.mode.toUpperCase()} · ${(res.elapsedMs / 1000).toFixed(2)}s`;
+
+        const ok = res.verdict === "passed";
+        const cls = ok ? "ok" : "bad";
+        const headline = ok
+          ? `<span class="status-ok">✓ ${esc(res.invariant)} HELD (${esc(res.module)})</span>`
+          : res.verdict === "violated"
+            ? `<span class="status-bad">✗ Invariant <code>${esc(res.violatedInvariant || res.invariant)}</code> VIOLATED in ${res.steps.length} states</span>`
+            : `<span class="status-bad">✗ TLC error (exit ${res.exitCode})</span>`;
+
+        const s = res.stats || {};
+        const statsBadges = [
+          s.generated != null ? `${s.generated.toLocaleString()} states gen` : null,
+          s.distinct != null ? `${s.distinct.toLocaleString()} distinct` : null,
+          s.depth != null ? `depth ${s.depth}` : null,
+          s.tlcSeconds != null ? `TLC ${s.tlcSeconds}s` : null,
+          `total ${(res.elapsedMs / 1000).toFixed(2)}s`,
+        ]
+          .filter(Boolean)
+          .map((t) => `<span class="badge ${cls}">${esc(t)}</span>`)
+          .join("");
+
+        els.verdictWrap.innerHTML = `
+          <div class="verdict-bar ${cls}">
+            <div>${headline}</div>
+            <div class="stats-row">${statsBadges}</div>
+          </div>
+        `;
+
+        // Dedicated alert callout if pushEvents exist in the final state
+        if (res.alerts && res.alerts.length > 0 && res.verdict === "violated") {
+          const cards = res.alerts
+            .map(
+              (a) => `<div class="alert-item">
+                <div><b>source:</b> ${esc(a.source)} &nbsp; <b>kind:</b> ${esc(a.kind)}</div>
+                <div><b>target:</b> ${esc(a.target)} &nbsp; <b>eventId:</b> ${esc(a.eventId)}</div>
+                <div><b>tag:</b> <code>${esc(a.tag)}</code></div>
+                <div><b>wasReconnect:</b> ${a.wasReconnect ? '<span class="status-bad">TRUE</span>' : "FALSE"}</div>
+              </div>`,
+            )
+            .join("");
+          els.alertWrap.innerHTML = `
+            <div class="alert-box">
+              <h3>
+                <span>Desktop Push / Alert Violation Witness (${res.alerts.length} emitted notifications)</span>
+                <span>${esc(res.violatedInvariant || res.invariant)}</span>
+              </h3>
+              <div class="alert-cards">${cards}</div>
+            </div>
+          `;
+        } else {
+          els.alertWrap.innerHTML = "";
+        }
+
+        // Trace steps
+        if (res.steps && res.steps.length > 0) {
+          els.traceSteps.innerHTML = "";
+          res.steps.forEach((step, idx) => {
+            const prev = idx > 0 ? res.steps[idx - 1].vars : {};
+            const line = findLine(step.actionName, 1);
+            const div = document.createElement("div");
+            div.className = "step" + (step.violated ? " violated" : "");
+            div.onclick = () => reveal(line);
+
+            const keys = PRIORITY_VARS.filter((k) => k in step.vars);
+            const kvHtml = keys
+              .map((k) => {
+                const v = step.vars[k];
+                const changed = idx > 0 && prev[k] !== v;
+                return `<div class="kv${changed ? " changed" : ""}"><span class="k">${esc(k)}</span><span>${esc(v)}</span></div>`;
+              })
+              .join("");
+
+            div.innerHTML = `
+              <div class="step-top">
+                <span>State #${step.index} &nbsp;<span class="step-action">${esc(step.actionCall)}</span>${step.violated ? ' &nbsp;<span class="badge bad">VIOLATES ' + esc(res.violatedInvariant || res.invariant) + "</span>" : ""}</span>
+                <span class="loc">specs/orbit.qnt:L${line}</span>
+              </div>
+              <div class="state-grid">${kvHtml}</div>
+            `;
+            els.traceSteps.appendChild(div);
+          });
+        } else if (ok) {
+          els.traceSteps.innerHTML = `<div class="empty">Zero counterexamples found across all <b>${(s.distinct ?? 0).toLocaleString()}</b> distinct reachable states (${esc(res.mode.toUpperCase())}${res.mode === "dfid" ? ` depth ${res.depth}` : ""}).</div>`;
+        } else {
+          els.traceSteps.innerHTML = "";
+        }
+
+        els.rawDetails.style.display = "block";
+        els.rawLog.textContent = res.rawOutput || "";
+      }
+
+      async function runVerify() {
+        els.btnVerify.disabled = true;
+        els.btnVerify.textContent = "Running TLC…";
+        els.runTag.textContent = "running java tlc2.TLC…";
+        els.verdictWrap.innerHTML = `<div class="verdict-bar"><span>Running <b>TLC</b> on Java 21 WASI JIT for <code>${esc(els.selModule.value)}.${esc(els.selInvariant.value)}</code>…</span></div>`;
+        els.alertWrap.innerHTML = "";
+        els.traceSteps.innerHTML = "";
+        try {
+          const r = await fetch("/api/verify", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              module: els.selModule.value,
+              invariant: els.selInvariant.value,
+              mode: els.selMode.value,
+              depth: Number(els.inpDepth.value) || 4,
+            }),
+          });
+          const data = await r.json();
+          if (!r.ok) {
+            els.verdictWrap.innerHTML = `<div class="verdict-bar bad"><span class="status-bad">${esc(data.error || "TLC request failed")}</span></div>`;
+          } else {
+            renderResult(data);
+          }
+        } catch (err) {
+          els.verdictWrap.innerHTML = `<div class="verdict-bar bad"><span class="status-bad">Request error: ${esc(err.message)}</span></div>`;
+        } finally {
+          els.btnVerify.disabled = false;
+          els.btnVerify.textContent = "Verify with TLC";
+        }
+      }
+
+      async function runReplay() {
+        els.btnReplay.disabled = true;
+        els.btnReplay.textContent = "Replaying…";
+        try {
+          const r = await fetch("/api/replay", { method: "POST" });
+          const data = await r.json();
+          els.replayWrap.innerHTML = `
+            <details class="raw" open>
+              <summary>${data.ok ? "✓" : "✗"} Real OfficeRoom Durable Object Replay (${(data.elapsedMs / 1000).toFixed(2)}s)</summary>
+              <pre class="log">${esc(data.output)}</pre>
+            </details>
+          `;
+        } catch (err) {
+          els.replayWrap.innerHTML = `<div class="empty">Replay failed: ${esc(err.message)}</div>`;
+        } finally {
+          els.btnReplay.disabled = false;
+          els.btnReplay.textContent = "Replay Real Worker";
+        }
+      }
+
+      els.selModule.onchange = () => {
+        if (els.selModule.value === "orbitRepaired" && els.selMode.value === "bfs") {
+          els.selMode.value = "dfid";
+          els.selInvariant.value = "allSafety";
+          updateInvDesc();
+          renderOutline();
+        }
+      };
+      els.selInvariant.onchange = () => {
+        updateInvDesc();
+        renderOutline();
+      };
+      els.btnVerify.onclick = runVerify;
+      els.btnReplay.onclick = runReplay;
+
+      // Editor Bridge v1 integration (activates automatically when mounted as an authorized Edit extension)
+      window.addEventListener("message", (event) => {
+        const msg = event.data;
+        if (!msg || msg.protocol !== PROTOCOL || msg.version !== VERSION) return;
+        if (msg.type === "ready") {
+          window.parent.postMessage({ protocol: PROTOCOL, version: VERSION, type: "subscribe", includeText: false }, "*");
+          return;
+        }
+        if (msg.type === "editor.state") {
+          els.bridgeDot.classList.add("live");
+          els.bridgeStatus.textContent = `Edit Bridge live · rev ${msg.rev}`;
+          if (msg.theme) document.documentElement.dataset.theme = msg.theme;
+        }
+      });
+      window.parent.postMessage({ protocol: PROTOCOL, version: VERSION, type: "subscribe", includeText: false }, "*");
+
+      async function init() {
+        const r = await fetch("/api/spec");
+        const data = await r.json();
+        state.specPath = data.path;
+        state.invariants = data.invariants || [];
+        state.symbols = data.outline?.symbols || [];
+        els.specMeta.textContent = `${state.symbols.length} symbols`;
+        if (data.jdkHome) {
+          els.runtimePill.textContent = `Java 21 WASI JIT · tla2tools.jar`;
+        }
+        els.selInvariant.innerHTML = state.invariants
+          .map((i) => `<option value="${esc(i.name)}">${esc(i.name)} (${esc(i.group)})</option>`)
+          .join("");
+        updateInvDesc();
+        renderOutline();
+      }
+
+      init();
+    </script>
+  </body>
+</html>

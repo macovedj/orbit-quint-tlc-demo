@@ -1,0 +1,7 @@
+version = 1
+
+[[commands.source]]
+id = "java"
+registry = "wa-staging.dev/macovedj/java"
+version = "21.0.11-devenv.5"
+digest = "sha256:294354f8c9e38192f3e3133c8f868686dbbbea5763d4d38e9e1f7beb45175a91"
