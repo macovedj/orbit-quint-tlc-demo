@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Orbit Quint + TLC Workbench server (zero npm dependencies).
 // Runs inside native Node or edit.dev's WASI Node alongside `devenv/java`
-// (`wa-staging.dev/macovedj/java@21.0.11-devenv.2`) and `tla/tla2tools.jar`.
+// (`wa-test.dev/macovedj/java@21.0.11-devenv.5`) and `tla/tla2tools.jar`.
 import http from "node:http";
 import {
   copyFileSync,
@@ -20,53 +20,119 @@ const HOST = process.env.HOST ?? "127.0.0.1";
 const WORKBENCH_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(WORKBENCH_DIR, "..");
 const TLA_DIR = path.join(ROOT, "tla");
-const SPEC_PATH = path.join(ROOT, "specs", "orbit.qnt");
 const HTML_PATH = path.join(WORKBENCH_DIR, "index.html");
 
-const ALLOWED_MODULES = new Set(["orbitAsBuilt", "orbitRepaired"]);
-const INVARIANTS = [
-  {
-    name: "noDoubleDesktopNotification",
-    group: "alerts",
-    summary: "Backgrounded subscribed tab never gets 2 distinct-tag desktop alerts for one event (Bug #4)",
+const SPECS = {
+  alerts: {
+    id: "alerts",
+    label: "alerts.qnt (Alerts · 100% BFS)",
+    path: "specs/alerts.qnt",
+    protocolName: "alertsProtocol",
+    defaultModule: "alertsAsBuilt",
+    defaultInvariant: "noDuplicateAlert",
+    repairedModule: "alertsRepaired",
+    repairedAllInvariant: "allAlertSafety",
+    allowBfsForRepaired: true,
+    modules: [
+      { name: "alertsAsBuilt", label: "alertsAsBuilt (a40b114 · buggy)" },
+      { name: "alertsRepaired", label: "alertsRepaired (dedupTag + silentTakeover)" },
+    ],
+    invariants: [
+      {
+        name: "noDuplicateAlert",
+        group: "alerts",
+        summary: "OS notification tray never holds two distinct-tag notifications for the same (target, eventId) (Bug #4)",
+      },
+      {
+        name: "noSpuriousReconnectAlert",
+        group: "alerts",
+        summary: "Duplicate-session reconnect takeover never enqueues a Web Push or shows an OS notification (Bug #3)",
+      },
+      {
+        name: "noSelfAlert",
+        group: "alerts",
+        summary: "A user never receives a notification for their own join or chat",
+      },
+      {
+        name: "noAlertWhileFocused",
+        group: "alerts",
+        summary: "Notification is never shown while the target user is actively focused on the same room",
+      },
+      {
+        name: "allAlertSafety",
+        group: "all",
+        summary: "Conjunction of all 4 alert invariants (100% exhaustive BFS on alertsRepaired)",
+      },
+    ],
   },
-  {
-    name: "noSpuriousReconnectPush",
-    group: "alerts",
-    summary: "Duplicate-session reconnect takeover never fires a spurious 'entered room' push alert (Bug #3)",
+  orbit: {
+    id: "orbit",
+    label: "orbit.qnt (Full Protocol · DFID)",
+    path: "specs/orbit.qnt",
+    protocolName: "orbitProtocol",
+    defaultModule: "orbitAsBuilt",
+    defaultInvariant: "noDoubleDesktopNotification",
+    repairedModule: "orbitRepaired",
+    repairedAllInvariant: "allSafety",
+    allowBfsForRepaired: false,
+    modules: [
+      { name: "orbitAsBuilt", label: "orbitAsBuilt (a40b114 · buggy)" },
+      { name: "orbitRepaired", label: "orbitRepaired (all 6 fixes)" },
+    ],
+    invariants: [
+      {
+        name: "noDoubleDesktopNotification",
+        group: "alerts",
+        summary: "Backgrounded subscribed tab never gets 2 distinct-tag desktop alerts for one event (Bug #4)",
+      },
+      {
+        name: "noSpuriousReconnectPush",
+        group: "alerts",
+        summary: "Duplicate-session reconnect takeover never fires a spurious 'entered room' push alert (Bug #3)",
+      },
+      {
+        name: "noNearbyChatAcousticLeak",
+        group: "privacy",
+        summary: "Nearby chat never crosses acoustic zone walls during 65ms avatar throttle (Bug #1)",
+      },
+      {
+        name: "noCrossZoneWebRtcSignal",
+        group: "privacy",
+        summary: "OfficeRoom.handleSignal never relays WebRTC offers across acoustic zones (Bug #2)",
+      },
+      {
+        name: "noStaleOfferReplay",
+        group: "webrtc",
+        summary: "Stale queued offer from a prior session epoch is never applied after reconnect (Bug #5)",
+      },
+      {
+        name: "noPermanentMediaWedge",
+        group: "webrtc",
+        summary: "Polite peer reconnect or applySignal error never leaves media permanently wedged (Bug #6)",
+      },
+      {
+        name: "roomSessionBijection",
+        group: "session",
+        summary: "Cross-checks Lean's BijectionInv across all async interleavings & hibernation",
+      },
+      {
+        name: "allSafety",
+        group: "all",
+        summary: "Conjunction of all 7 safety invariants",
+      },
+    ],
   },
-  {
-    name: "noNearbyChatAcousticLeak",
-    group: "privacy",
-    summary: "Nearby chat never crosses acoustic zone walls during 65ms avatar throttle (Bug #1)",
-  },
-  {
-    name: "noCrossZoneWebRtcSignal",
-    group: "privacy",
-    summary: "OfficeRoom.handleSignal never relays WebRTC offers across acoustic zones (Bug #2)",
-  },
-  {
-    name: "noStaleOfferReplay",
-    group: "webrtc",
-    summary: "Stale queued offer from a prior session epoch is never applied after reconnect (Bug #5)",
-  },
-  {
-    name: "noPermanentMediaWedge",
-    group: "webrtc",
-    summary: "Polite peer reconnect or applySignal error never leaves media permanently wedged (Bug #6)",
-  },
-  {
-    name: "roomSessionBijection",
-    group: "session",
-    summary: "Cross-checks Lean's BijectionInv across all async interleavings & hibernation",
-  },
-  {
-    name: "allSafety",
-    group: "all",
-    summary: "Conjunction of all 7 safety invariants",
-  },
-];
-const ALLOWED_INVARIANTS = new Set(INVARIANTS.map((i) => i.name));
+};
+
+function resolveSpec(specId, moduleName) {
+  if (specId && SPECS[specId]) return SPECS[specId];
+  if (moduleName) {
+    for (const s of Object.values(SPECS)) {
+      if (s.modules.some((m) => m.name === moduleName)) return s;
+    }
+  }
+  return SPECS.alerts;
+}
 
 function findJdkHome() {
   const candidates = [
@@ -103,7 +169,7 @@ function parseQuintOutline(text) {
   return { modules, symbols };
 }
 
-function parsePushEvents(rawStr) {
+function parseNotificationRecords(rawStr, defaults = {}) {
   if (!rawStr || rawStr.trim() === "{}") return [];
   const events = [];
   const recRe = /\[([^\]]+)\]/g;
@@ -116,14 +182,17 @@ function parsePushEvents(rawStr) {
       return fm[1].startsWith('"') ? fm[1].slice(1, -1) : fm[1];
     };
     const kind = getField("kind");
+    const actor = getField("actor");
     const target = getField("target");
-    const source = getField("source");
+    const source = getField("source") ?? defaults.source ?? null;
     const tag = getField("tag");
     const eventId = getField("eventId");
     const wasReconnect = getField("wasReconnect");
     if (kind || source || tag) {
       events.push({
+        channel: defaults.channel ?? null,
         eventId: eventId !== null ? Number(eventId) : null,
+        actor,
         target,
         kind,
         source,
@@ -139,9 +208,16 @@ function cleanTlaValue(val) {
   return val.replace(/\s+/g, " ").trim();
 }
 
-function parseTlcOutput(stdout, stderr, exitCode, moduleName, requestedInvariant) {
+function parseTlcOutput(
+  stdout,
+  stderr,
+  exitCode,
+  moduleName,
+  requestedInvariant,
+  protocolName = "orbitProtocol",
+) {
   const combined = stdout + (stderr ? `\n${stderr}` : "");
-  const prefix = `${moduleName}_orbitProtocol_`;
+  const prefix = `${moduleName}_${protocolName}_`;
 
   // Stats
   const stats = {
@@ -150,6 +226,7 @@ function parseTlcOutput(stdout, stderr, exitCode, moduleName, requestedInvariant
     leftOnQueue: null,
     depth: null,
     tlcSeconds: null,
+    exhaustive: false,
   };
   const genMatches = [...combined.matchAll(/(\d+)\s+states generated,\s+(\d+)\s+distinct states found(?:,\s+(\d+)\s+states left on queue)?/g)];
   if (genMatches.length > 0) {
@@ -162,6 +239,9 @@ function parseTlcOutput(stdout, stderr, exitCode, moduleName, requestedInvariant
   if (depthMatch) stats.depth = Number(depthMatch[1]);
   const finMatch = /Finished in\s+(\d+)s/.exec(combined);
   if (finMatch) stats.tlcSeconds = Number(finMatch[1]);
+  stats.exhaustive =
+    /Model checking completed\. No error has been found\./.test(combined) &&
+    stats.leftOnQueue === 0;
 
   // Violated invariant
   const violMatch = /Error:\s+Invariant\s+(\S+)\s+is violated/.exec(combined);
@@ -211,6 +291,16 @@ function parseTlcOutput(stdout, stderr, exitCode, moduleName, requestedInvariant
       vars[shortKey] = cleanTlaValue(block.slice(vStart, vEnd));
     }
 
+    // When TLC folds a nondet branch inside `step` (e.g. `swReceivePush(pkt)`),
+    // promote `vars.lastAction` so the step title and editor jump target stay exact.
+    if (actionName === "step" && vars.lastAction) {
+      const cleanLast = vars.lastAction.replace(/^"|"$/g, "");
+      if (/^[A-Za-z_]\w*$/.test(cleanLast)) {
+        actionName = cleanLast;
+        actionCall = cleanLast;
+      }
+    }
+
     steps.push({
       index: Number(cur[1]) - 1,
       actionName,
@@ -232,7 +322,27 @@ function parseTlcOutput(stdout, stderr, exitCode, moduleName, requestedInvariant
   }
 
   const lastStep = steps.length > 0 ? steps[steps.length - 1] : null;
-  const alerts = lastStep ? parsePushEvents(lastStep.vars.pushEvents) : [];
+  let alerts = [];
+  if (lastStep) {
+    if (protocolName === "alertsProtocol") {
+      const trayAlerts = parseNotificationRecords(lastStep.vars.osTray, {
+        channel: "OS Notification Tray",
+      });
+      const pushAlerts = parseNotificationRecords(lastStep.vars.inFlightPush, {
+        channel: "In-Flight Web Push",
+        source: "webpush (queued)",
+      });
+      if (violatedInvariant === "noDuplicateAlert" && trayAlerts.length > 0) {
+        alerts = trayAlerts;
+      } else if (violatedInvariant === "noSpuriousReconnectAlert") {
+        alerts = [...trayAlerts, ...pushAlerts].filter((a) => a.wasReconnect);
+      } else {
+        alerts = [...trayAlerts, ...pushAlerts];
+      }
+    } else {
+      alerts = parseNotificationRecords(lastStep.vars.pushEvents);
+    }
+  }
 
   return {
     verdict,
@@ -247,7 +357,8 @@ function parseTlcOutput(stdout, stderr, exitCode, moduleName, requestedInvariant
 
 let runningTlc = false;
 
-function runTlc({ moduleName, invariant, mode, depth, simRuns, simDepth }) {
+function runTlc({ specCfg, moduleName, invariant, mode, depth, simRuns, simDepth }) {
+  const cfg = specCfg || resolveSpec(null, moduleName);
   return new Promise((resolve) => {
     const startMs = Date.now();
     const runDir = path.join(ROOT, ".tmp", "tlc-run");
@@ -266,7 +377,7 @@ function runTlc({ moduleName, invariant, mode, depth, simRuns, simDepth }) {
     copyFileSync(path.join(TLA_DIR, "Apalache.tla"), path.join(runDir, "Apalache.tla"));
     copyFileSync(path.join(TLA_DIR, "Variants.tla"), path.join(runDir, "Variants.tla"));
 
-    const invSym = `${moduleName}_orbitProtocol_${invariant}`;
+    const invSym = `${moduleName}_${cfg.protocolName}_${invariant}`;
     writeFileSync(
       dstCfg,
       `INIT q_init\nNEXT q_step\nINVARIANT ${invSym}\n`,
@@ -344,10 +455,18 @@ function runTlc({ moduleName, invariant, mode, depth, simRuns, simDepth }) {
     });
     proc.on("close", (code) => {
       clearTimeout(timer);
-      const parsed = parseTlcOutput(stdout, stderr, code ?? -1, moduleName, invariant);
+      const parsed = parseTlcOutput(
+        stdout,
+        stderr,
+        code ?? -1,
+        moduleName,
+        invariant,
+        cfg.protocolName,
+      );
       resolve({
         ...parsed,
         elapsedMs: Date.now() - startMs,
+        spec: cfg.id,
         module: moduleName,
         invariant,
         mode,
@@ -429,14 +548,23 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === "GET" && url.pathname === "/api/spec") {
-    const text = existsSync(SPEC_PATH) ? readFileSync(SPEC_PATH, "utf8") : "";
+    const specCfg = resolveSpec(url.searchParams.get("spec"), null);
+    const fullSpecPath = path.join(ROOT, specCfg.path);
+    const text = existsSync(fullSpecPath) ? readFileSync(fullSpecPath, "utf8") : "";
     const outline = parseQuintOutline(text);
     sendJson(res, 200, {
-      path: "specs/orbit.qnt",
+      specId: specCfg.id,
+      specs: Object.values(SPECS).map((s) => ({ id: s.id, label: s.label, path: s.path })),
+      path: specCfg.path,
       text,
       outline,
-      modules: [...ALLOWED_MODULES],
-      invariants: INVARIANTS,
+      modules: specCfg.modules,
+      defaultModule: specCfg.defaultModule,
+      defaultInvariant: specCfg.defaultInvariant,
+      repairedModule: specCfg.repairedModule,
+      repairedAllInvariant: specCfg.repairedAllInvariant,
+      allowBfsForRepaired: specCfg.allowBfsForRepaired,
+      invariants: specCfg.invariants,
       jdkHome: findJdkHome(),
       tlaReady: existsSync(path.join(TLA_DIR, "tla2tools.jar")),
     });
@@ -455,21 +583,31 @@ const server = http.createServer(async (req, res) => {
       sendJson(res, 400, { error: "Invalid JSON body" });
       return;
     }
-    const moduleName = ALLOWED_MODULES.has(payload.module) ? payload.module : "orbitAsBuilt";
-    const invariant = ALLOWED_INVARIANTS.has(payload.invariant)
+    const specCfg = resolveSpec(payload.spec, payload.module);
+    const allowedModules = new Set(specCfg.modules.map((m) => m.name));
+    const allowedInvariants = new Set(specCfg.invariants.map((i) => i.name));
+    const moduleName = allowedModules.has(payload.module)
+      ? payload.module
+      : specCfg.defaultModule;
+    const invariant = allowedInvariants.has(payload.invariant)
       ? payload.invariant
-      : "noDoubleDesktopNotification";
+      : specCfg.defaultInvariant;
     const mode = ["bfs", "dfid", "simulate"].includes(payload.mode) ? payload.mode : "bfs";
     const depth = Math.max(1, Math.min(8, Number(payload.depth) || 4));
     const simRuns = Math.max(1, Math.min(500, Number(payload.simRuns) || 120));
     const simDepth = Math.max(1, Math.min(50, Number(payload.simDepth) || 20));
 
-    // Safety guard: orbitRepaired has unbounded counters, so default BFS -> DFID unless user explicitly picks simulate
-    const effectiveMode = moduleName === "orbitRepaired" && mode === "bfs" ? "dfid" : mode;
+    // Only auto-upgrade BFS -> DFID for specs with unbounded counters (orbitRepaired);
+    // alertsRepaired is bounded and completes 100% exhaustive BFS in seconds!
+    const effectiveMode =
+      !specCfg.allowBfsForRepaired && moduleName === specCfg.repairedModule && mode === "bfs"
+        ? "dfid"
+        : mode;
 
     runningTlc = true;
     try {
       const result = await runTlc({
+        specCfg,
         moduleName,
         invariant,
         mode: effectiveMode,
@@ -494,7 +632,7 @@ const server = http.createServer(async (req, res) => {
   res.end("Not found");
 });
 
-export { parseQuintOutline, parseTlcOutput, runTlc, runReplay, server };
+export { SPECS, parseQuintOutline, parseTlcOutput, runTlc, runReplay, server };
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   server.listen(PORT, HOST, () => {

@@ -312,11 +312,12 @@
 
     <div class="toolbar">
       <label class="field">
+        Spec
+        <select id="sel-spec"></select>
+      </label>
+      <label class="field">
         Module
-        <select id="sel-module">
-          <option value="orbitAsBuilt">orbitAsBuilt (a40b114 · buggy)</option>
-          <option value="orbitRepaired">orbitRepaired (all 6 fixes)</option>
-        </select>
+        <select id="sel-module"></select>
       </label>
       <label class="field">
         Invariant
@@ -325,7 +326,7 @@
       <label class="field">
         Mode
         <select id="sel-mode">
-          <option value="bfs">BFS (shortest CEX)</option>
+          <option value="bfs">BFS (exhaustive / shortest CEX)</option>
           <option value="dfid">DFID (bounded exhaustive)</option>
           <option value="simulate">Simulate (random)</option>
         </select>
@@ -340,11 +341,11 @@
     <main>
       <section class="card">
         <h2>
-          <span>specs/orbit.qnt</span>
+          <span id="spec-title">specs/alerts.qnt</span>
           <span id="spec-meta">loading…</span>
         </h2>
         <div class="list" id="outline">
-          <div class="empty">Loading Orbit Quint specification…</div>
+          <div class="empty">Loading Quint specification…</div>
         </div>
       </section>
 
@@ -354,7 +355,7 @@
           <span id="run-tag">idle</span>
         </h2>
         <div class="hint" id="inv-desc">
-          Select an invariant and click <b>Verify with TLC</b> to model-check <code>specs/orbit.qnt</code> (including all <code>oneOf()</code> nondeterminism) using <code>tla2tools.jar</code> on Java 21 WASI JIT.
+          Select an invariant and click <b>Verify with TLC</b> to model-check the active spec (including all <code>oneOf()</code> nondeterminism) using <code>tla2tools.jar</code> on Java 21 WASI JIT.
         </div>
         <div id="verdict-wrap"></div>
         <div id="alert-wrap"></div>
@@ -372,7 +373,11 @@
       const VERSION = 1;
 
       const state = {
-        specPath: "specs/orbit.qnt",
+        specId: "alerts",
+        specPath: "specs/alerts.qnt",
+        repairedModule: "alertsRepaired",
+        repairedAllInvariant: "allAlertSafety",
+        allowBfsForRepaired: true,
         invariants: [],
         symbols: [],
         reqId: 0,
@@ -380,6 +385,14 @@
       };
 
       const PRIORITY_VARS = [
+        // alerts.qnt
+        "lastAction",
+        "osTray",
+        "inFlightPush",
+        "users",
+        "shownWhileFocused",
+        "nextEventId",
+        // orbit.qnt
         "act",
         "pushEvents",
         "nearbyDeliveries",
@@ -392,12 +405,15 @@
       ];
 
       const els = {
+        selSpec: document.getElementById("sel-spec"),
         selModule: document.getElementById("sel-module"),
         selInvariant: document.getElementById("sel-invariant"),
         selMode: document.getElementById("sel-mode"),
+        depthWrap: document.getElementById("depth-wrap"),
         inpDepth: document.getElementById("inp-depth"),
         btnVerify: document.getElementById("btn-verify"),
         btnReplay: document.getElementById("btn-replay"),
+        specTitle: document.getElementById("spec-title"),
         specMeta: document.getElementById("spec-meta"),
         outline: document.getElementById("outline"),
         runTag: document.getElementById("run-tag"),
@@ -439,6 +455,10 @@
           },
           "*",
         );
+      }
+
+      function updateDepthVisibility() {
+        els.depthWrap.style.display = els.selMode.value === "bfs" ? "none" : "inline-flex";
       }
 
       function updateInvDesc() {
@@ -498,16 +518,18 @@
 
         const ok = res.verdict === "passed";
         const cls = ok ? "ok" : "bad";
+        const s = res.stats || {};
+        const exhaustiveNote = ok && s.exhaustive ? " · 100% EXHAUSTIVE" : "";
         const headline = ok
-          ? `<span class="status-ok">✓ ${esc(res.invariant)} HELD (${esc(res.module)})</span>`
+          ? `<span class="status-ok">✓ ${esc(res.invariant)} HELD (${esc(res.module)}${exhaustiveNote})</span>`
           : res.verdict === "violated"
             ? `<span class="status-bad">✗ Invariant <code>${esc(res.violatedInvariant || res.invariant)}</code> VIOLATED in ${res.steps.length} states</span>`
             : `<span class="status-bad">✗ TLC error (exit ${res.exitCode})</span>`;
 
-        const s = res.stats || {};
         const statsBadges = [
           s.generated != null ? `${s.generated.toLocaleString()} states gen` : null,
           s.distinct != null ? `${s.distinct.toLocaleString()} distinct` : null,
+          s.exhaustive ? "0 left on queue" : null,
           s.depth != null ? `depth ${s.depth}` : null,
           s.tlcSeconds != null ? `TLC ${s.tlcSeconds}s` : null,
           `total ${(res.elapsedMs / 1000).toFixed(2)}s`,
@@ -523,13 +545,14 @@
           </div>
         `;
 
-        // Dedicated alert callout if pushEvents exist in the final state
+        // Dedicated alert callout if osTray / inFlightPush / pushEvents exist in the final state
         if (res.alerts && res.alerts.length > 0 && res.verdict === "violated") {
           const cards = res.alerts
             .map(
               (a) => `<div class="alert-item">
+                ${a.channel ? `<div><b>channel:</b> <span class="badge alerts">${esc(a.channel)}</span></div>` : ""}
                 <div><b>source:</b> ${esc(a.source)} &nbsp; <b>kind:</b> ${esc(a.kind)}</div>
-                <div><b>target:</b> ${esc(a.target)} &nbsp; <b>eventId:</b> ${esc(a.eventId)}</div>
+                <div>${a.actor ? `<b>actor:</b> ${esc(a.actor)} &nbsp; ` : ""}<b>target:</b> ${esc(a.target)} &nbsp; <b>eventId:</b> ${esc(a.eventId)}</div>
                 <div><b>tag:</b> <code>${esc(a.tag)}</code></div>
                 <div><b>wasReconnect:</b> ${a.wasReconnect ? '<span class="status-bad">TRUE</span>' : "FALSE"}</div>
               </div>`,
@@ -538,7 +561,7 @@
           els.alertWrap.innerHTML = `
             <div class="alert-box">
               <h3>
-                <span>Desktop Push / Alert Violation Witness (${res.alerts.length} emitted notifications)</span>
+                <span>Desktop Push / Alert Violation Witness (${res.alerts.length} notification${res.alerts.length === 1 ? "" : "s"})</span>
                 <span>${esc(res.violatedInvariant || res.invariant)}</span>
               </h3>
               <div class="alert-cards">${cards}</div>
@@ -570,14 +593,17 @@
             div.innerHTML = `
               <div class="step-top">
                 <span>State #${step.index} &nbsp;<span class="step-action">${esc(step.actionCall)}</span>${step.violated ? ' &nbsp;<span class="badge bad">VIOLATES ' + esc(res.violatedInvariant || res.invariant) + "</span>" : ""}</span>
-                <span class="loc">specs/orbit.qnt:L${line}</span>
+                <span class="loc">${esc(state.specPath)}:L${line}</span>
               </div>
               <div class="state-grid">${kvHtml}</div>
             `;
             els.traceSteps.appendChild(div);
           });
         } else if (ok) {
-          els.traceSteps.innerHTML = `<div class="empty">Zero counterexamples found across all <b>${(s.distinct ?? 0).toLocaleString()}</b> distinct reachable states (${esc(res.mode.toUpperCase())}${res.mode === "dfid" ? ` depth ${res.depth}` : ""}).</div>`;
+          const scopeText = s.exhaustive
+            ? `all <b>${(s.distinct ?? 0).toLocaleString()}</b> distinct reachable states (<b>100% exhaustive BFS</b>, max depth ${s.depth ?? "?"}, 0 states left on queue)`
+            : `all <b>${(s.distinct ?? 0).toLocaleString()}</b> distinct reachable states (${esc(res.mode.toUpperCase())}${res.mode === "dfid" ? ` depth ${res.depth}` : ""})`;
+          els.traceSteps.innerHTML = `<div class="empty">Zero counterexamples found across ${scopeText}.</div>`;
         } else {
           els.traceSteps.innerHTML = "";
         }
@@ -598,6 +624,7 @@
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify({
+              spec: state.specId,
               module: els.selModule.value,
               invariant: els.selInvariant.value,
               mode: els.selMode.value,
@@ -638,14 +665,58 @@
         }
       }
 
+      async function loadSpec(specId) {
+        const r = await fetch(`/api/spec?spec=${encodeURIComponent(specId)}`);
+        const data = await r.json();
+        state.specId = data.specId;
+        state.specPath = data.path;
+        state.repairedModule = data.repairedModule;
+        state.repairedAllInvariant = data.repairedAllInvariant;
+        state.allowBfsForRepaired = Boolean(data.allowBfsForRepaired);
+        state.invariants = data.invariants || [];
+        state.symbols = data.outline?.symbols || [];
+
+        if (els.selSpec.options.length === 0 && Array.isArray(data.specs)) {
+          els.selSpec.innerHTML = data.specs
+            .map((s) => `<option value="${esc(s.id)}">${esc(s.label)}</option>`)
+            .join("");
+        }
+        els.selSpec.value = data.specId;
+        els.specTitle.textContent = data.path;
+        els.specMeta.textContent = `${state.symbols.length} symbols`;
+
+        els.selModule.innerHTML = (data.modules || [])
+          .map((m) => `<option value="${esc(m.name)}">${esc(m.label)}</option>`)
+          .join("");
+        els.selModule.value = data.defaultModule;
+
+        els.selInvariant.innerHTML = state.invariants
+          .map((i) => `<option value="${esc(i.name)}">${esc(i.name)} (${esc(i.group)})</option>`)
+          .join("");
+        els.selInvariant.value = data.defaultInvariant;
+
+        els.selMode.value = "bfs";
+        updateDepthVisibility();
+        els.verdictWrap.innerHTML = "";
+        els.alertWrap.innerHTML = "";
+        els.traceSteps.innerHTML = "";
+        els.rawDetails.style.display = "none";
+        els.runTag.textContent = "idle";
+        updateInvDesc();
+        renderOutline();
+      }
+
+      els.selSpec.onchange = () => loadSpec(els.selSpec.value);
       els.selModule.onchange = () => {
-        if (els.selModule.value === "orbitRepaired" && els.selMode.value === "bfs") {
-          els.selMode.value = "dfid";
-          els.selInvariant.value = "allSafety";
+        if (els.selModule.value === state.repairedModule) {
+          els.selInvariant.value = state.repairedAllInvariant;
+          els.selMode.value = state.allowBfsForRepaired ? "bfs" : "dfid";
+          updateDepthVisibility();
           updateInvDesc();
           renderOutline();
         }
       };
+      els.selMode.onchange = updateDepthVisibility;
       els.selInvariant.onchange = () => {
         updateInvDesc();
         renderOutline();
@@ -669,24 +740,7 @@
       });
       window.parent.postMessage({ protocol: PROTOCOL, version: VERSION, type: "subscribe", includeText: false }, "*");
 
-      async function init() {
-        const r = await fetch("/api/spec");
-        const data = await r.json();
-        state.specPath = data.path;
-        state.invariants = data.invariants || [];
-        state.symbols = data.outline?.symbols || [];
-        els.specMeta.textContent = `${state.symbols.length} symbols`;
-        if (data.jdkHome) {
-          els.runtimePill.textContent = `Java 21 WASI JIT · tla2tools.jar`;
-        }
-        els.selInvariant.innerHTML = state.invariants
-          .map((i) => `<option value="${esc(i.name)}">${esc(i.name)} (${esc(i.group)})</option>`)
-          .join("");
-        updateInvDesc();
-        renderOutline();
-      }
-
-      init();
+      loadSpec("alerts");
     </script>
   </body>
 </html>
