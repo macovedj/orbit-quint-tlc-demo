@@ -213,11 +213,22 @@
         background: var(--bad-bg);
       }
       .alert-box h3 {
-        margin: 0 0 8px;
+        margin: 0 0 6px;
         font-size: 12px;
         color: var(--bad);
         display: flex;
         justify-content: space-between;
+      }
+      .alert-legend {
+        margin: 0 0 8px;
+        font-size: 11px;
+        color: var(--muted);
+        line-height: 1.4;
+      }
+      .tip {
+        cursor: help;
+        text-decoration: underline dotted;
+        text-underline-offset: 2px;
       }
       .alert-cards {
         display: grid;
@@ -429,6 +440,34 @@
         bridgeStatus: document.getElementById("bridge-status"),
       };
 
+      const FIELD_HELP = {
+        channel: "Where this alert sits in the counterexample state (already visible in the OS Notification Tray, or still queued in-flight before sw.js runs)",
+        source: "Delivery path that fired the notification: 'local' (live WebSocket in useRoom.ts/usePush.ts) or 'webpush' (Service Worker in public/sw.js)",
+        kind: "Room event type that triggered the alert ('join' or 'chat')",
+        actor: "User who performed the action (joined the room or sent a chat)",
+        target: "Recipient user whose device / OS notification tray receives the alert",
+        eventId: "Model-level logical event number (1, 2, ...) tying local WS and async Web Push alerts back to the same underlying room event",
+        tag: "Real Web Notifications API `tag` key. The OS replaces an existing alert with the same (target, tag), and stacks a duplicate when tags differ",
+        wasReconnect: "True when this alert was triggered by a duplicate-session WebSocket reconnect takeover (existingWs !== ws in worker.ts)",
+      };
+
+      const VAR_HELP = {
+        lastAction: "Action that produced this state",
+        osTray: "Notifications currently visible in users' OS notification trays (deduplicated strictly by (target, tag))",
+        inFlightPush: "Async Web Push packets already sent by worker.ts but not yet delivered to public/sw.js",
+        users: "Per-user state: inRoom (active WebSocket), tab ('closed' | 'background' | 'focused'), pushSubscribed",
+        shownWhileFocused: "True if any notification was displayed while the recipient was actively focused on the room",
+        nextEventId: "Next logical event ID (bounded by MAX_EVENTS for exhaustive BFS)",
+        pushEvents: "Desktop/Web Push notifications emitted so far in orbit.qnt",
+      };
+
+      function tipLabel(key, display) {
+        const help = FIELD_HELP[key] || VAR_HELP[key] || "";
+        return help
+          ? `<b class="tip" title="${esc(help)}">${esc(display || key)}:</b>`
+          : `<b>${esc(display || key)}:</b>`;
+      }
+
       function esc(s) {
         return String(s ?? "")
           .replace(/&/g, "&amp;")
@@ -550,11 +589,12 @@
           const cards = res.alerts
             .map(
               (a) => `<div class="alert-item">
-                ${a.channel ? `<div><b>channel:</b> <span class="badge alerts">${esc(a.channel)}</span></div>` : ""}
-                <div><b>source:</b> ${esc(a.source)} &nbsp; <b>kind:</b> ${esc(a.kind)}</div>
-                <div>${a.actor ? `<b>actor:</b> ${esc(a.actor)} &nbsp; ` : ""}<b>target:</b> ${esc(a.target)} &nbsp; <b>eventId:</b> ${esc(a.eventId)}</div>
-                <div><b>tag:</b> <code>${esc(a.tag)}</code></div>
-                <div><b>wasReconnect:</b> ${a.wasReconnect ? '<span class="status-bad">TRUE</span>' : "FALSE"}</div>
+                ${a.channel ? `<div>${tipLabel("channel")} <span class="badge alerts">${esc(a.channel)}</span></div>` : ""}
+                <div>${tipLabel("source")} ${esc(a.source)} &nbsp; ${tipLabel("kind")} ${esc(a.kind)}</div>
+                <div>${a.actor ? `${tipLabel("actor")} ${esc(a.actor)} &nbsp; ` : ""}${tipLabel("target", "target (recipient)")} ${esc(a.target)}</div>
+                <div>${tipLabel("eventId", "eventId (same event)")} ${esc(a.eventId)}</div>
+                <div>${tipLabel("tag", "tag (OS dedup key)")} <code>${esc(a.tag)}</code></div>
+                <div>${tipLabel("wasReconnect")} ${a.wasReconnect ? '<span class="status-bad">TRUE</span>' : "FALSE"}</div>
               </div>`,
             )
             .join("");
@@ -564,6 +604,9 @@
                 <span>Desktop Push / Alert Violation Witness (${res.alerts.length} notification${res.alerts.length === 1 ? "" : "s"})</span>
                 <span>${esc(res.violatedInvariant || res.invariant)}</span>
               </h3>
+              <div class="alert-legend">
+                <b>target</b> = recipient &middot; <b>eventId</b> = logical room event across WS &amp; Web Push &middot; <b>tag</b> = Web Notifications API dedup key (different tags stack as duplicates). Hover any label for details.
+              </div>
               <div class="alert-cards">${cards}</div>
             </div>
           `;
@@ -586,7 +629,11 @@
               .map((k) => {
                 const v = step.vars[k];
                 const changed = idx > 0 && prev[k] !== v;
-                return `<div class="kv${changed ? " changed" : ""}"><span class="k">${esc(k)}</span><span>${esc(v)}</span></div>`;
+                const help = VAR_HELP[k] || "";
+                const kSpan = help
+                  ? `<span class="k tip" title="${esc(help)}">${esc(k)}</span>`
+                  : `<span class="k">${esc(k)}</span>`;
+                return `<div class="kv${changed ? " changed" : ""}">${kSpan}<span>${esc(v)}</span></div>`;
               })
               .join("");
 

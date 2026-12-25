@@ -31,44 +31,45 @@ module alertsProtocol {
   // ---------------------------------------------------------------------------
 
   type UserState = {
-    inRoom: bool,         // OfficeRoom currently has an active socket for this user
-    tab: str,             // "closed" | "background" | "focused"
+    inRoom: bool,         // OfficeRoom currently holds an active WebSocket for this user
+    tab: str,             // Browser tab state: "closed" | "background" | "focused"
     pushSubscribed: bool  // Device has an active Web Push subscription for this room
   }
 
-  // Asynchronous Web Push payload sitting in the browser push service before `sw.js` runs.
+  // Asynchronous Web Push payload queued in the browser push service before `public/sw.js` runs.
   type PushPacket = {
-    eventId: int,
-    actor: str,
-    target: str,
-    kind: str,            // "join" | "chat"
-    tag: str,
-    wasReconnect: bool
+    eventId: int,         // Logical room event ID (1, 2, ...) correlating WS & Web Push for one action
+    actor: str,           // User who caused the event (e.g., who joined or sent a chat)
+    target: str,          // Recipient user whose device / OS notification tray receives the alert
+    kind: str,            // Event type: "join" | "chat"
+    tag: str,             // Real Web Notifications API `tag` used by the OS to replace vs. stack alerts
+    wasReconnect: bool    // True iff this alert was triggered by a duplicate-session reconnect takeover
   }
 
-  // A notification actually displayed in the user's OS notification tray.
+  // A notification actually displayed in a user's OS notification tray.
   // Per the Web Notifications spec, calling `showNotification(title, { tag })`
-  // replaces any existing notification with the same `(target, tag)`.
+  // replaces any existing notification with the same `(target, tag)` and stacks
+  // a second visible notification whenever `tag` differs.
   type OsNotification = {
-    target: str,
-    tag: str,
-    eventId: int,
-    actor: str,
-    kind: str,
-    source: str,          // "webpush" | "local"
-    wasReconnect: bool
+    target: str,          // Recipient user whose OS notification tray holds this notification
+    tag: str,             // Real Web Notifications API `tag` (OS deduplication key: same tag replaces)
+    eventId: int,         // Spec-only logical event ID tying local & Web Push alerts to one room event
+    actor: str,           // User who caused the event (never equal to `target` if `noSelfAlert` holds)
+    kind: str,            // Event type: "join" | "chat"
+    source: str,          // Delivery path that called `showNotification`: "webpush" (sw.js) | "local" (useRoom.ts)
+    wasReconnect: bool    // True iff triggered by a duplicate-session reconnect takeover
   }
 
   // ---------------------------------------------------------------------------
   // State variables
   // ---------------------------------------------------------------------------
 
-  var nextEventId: int
-  var users: str -> UserState
-  var inFlightPush: Set[PushPacket]
-  var osTray: Set[OsNotification]
-  var shownWhileFocused: bool
-  var lastAction: str
+  var nextEventId: int            // Next logical event ID (bounded by `MAX_EVENTS` for exhaustive BFS)
+  var users: str -> UserState     // Per-user room membership, tab focus, and push subscription status
+  var inFlightPush: Set[PushPacket] // Queued Web Push payloads not yet delivered to `public/sw.js`
+  var osTray: Set[OsNotification]   // Notifications currently visible in users' OS notification trays
+  var shownWhileFocused: bool       // Latches true if any alert is shown while `target` is focused
+  var lastAction: str               // Name of the last action taken (for readable TLC traces)
 
   // ---------------------------------------------------------------------------
   // Helpers
