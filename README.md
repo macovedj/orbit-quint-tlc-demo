@@ -5,12 +5,13 @@ Interactive Quint + TLC model-checking workbench for **Orbit / Olympia Academy**
 ## Quick Start in `edit-test.dev`
 
 1. Import this repo (`https://github.com/macovedj/orbit-quint-tlc-demo`) in `https://edit-test.dev`.
-2. Open the terminal and run:
+2. Open the terminal and run the published `wa-test.dev/macovedj/quint` command directly:
    ```sh
-   sh run.sh
+   quint-ui
    ```
-   *(First run automatically fetches minimal Eclipse Temurin 21 into `/jdk` via `java@21.0.11-devenv.5`, then starts the workbench on port `4040`.)*
-3. Open port `4040` in the **App Preview** pane alongside `specs/alerts.qnt` and click **Verify with TLC**.
+   *(First run installs `quint-ui` / `quint-workbench` / `tlc` from `wa-test.dev/macovedj/quint@0.1.0-devenv.1`, auto-fetches Temurin 21 into `/jdk` via `wa-test.dev/macovedj/java@21.0.11-devenv.5`, and serves the Action & Definition Browser + TLC Workbench on port `4040`.)*
+3. Open port `4040` in the **App Preview** pane alongside `specs/alerts.qnt` to browse action definitions or click **Verify with TLC**.
+4. You can also invoke TLC directly from the terminal via `tlc -nowarning -deadlock ...` without referencing a jar path.
 
 ## Included Specs & Invariants
 - **`specs/alerts.qnt`** *(default)* — standalone specification of Orbit's desktop & Web Push alert pipeline (`src/worker.ts`, `public/sw.js`, `src/useRoom.ts`, `src/usePush.ts`) with asynchronous in-flight Web Push, tab focus transitions, and an OS notification tray deduplicating by `(target, tag)`. `alertsAsBuilt` reproduces `noDuplicateAlert` and `noSpuriousReconnectAlert`; `alertsRepaired` passes `allAlertSafety` via **100% exhaustive BFS** (`4,064` distinct states, `0` states left on queue).
