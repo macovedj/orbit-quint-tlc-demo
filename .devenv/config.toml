@@ -9,5 +9,5 @@ digest = "sha256:294354f8c9e38192f3e3133c8f868686dbbbea5763d4d38e9e1f7beb45175a9
 [[commands.source]]
 id = "quint"
 registry = "wa-test.dev/macovedj/quint"
-version = "0.1.0-devenv.1"
-digest = "sha256:be0a716695313cccacdacda23e9fee6749e799acd22bc8a71b71e53c0d2695fc"
+version = "0.1.0-devenv.2"
+digest = "sha256:98a4b731e870f5dce4d666cd6743021615b8a5e00b1a407d29fb0a850051bb2d"

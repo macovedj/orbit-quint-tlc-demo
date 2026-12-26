@@ -9,7 +9,7 @@ Interactive Quint + TLC model-checking workbench for **Orbit / Olympia Academy**
    ```sh
    quint-ui
    ```
-   *(First run installs `quint-ui` / `quint-workbench` / `tlc` from `wa-test.dev/macovedj/quint@0.1.0-devenv.1`, auto-fetches Temurin 21 into `/jdk` via `wa-test.dev/macovedj/java@21.0.11-devenv.5`, and serves the Action & Definition Browser + TLC Workbench on port `4040`.)*
+   *(First run installs `quint-ui` / `quint-workbench` / `tlc` from `wa-test.dev/macovedj/quint@0.1.0-devenv.2`, auto-fetches Temurin 21 into `/jdk` via `wa-test.dev/macovedj/java@21.0.11-devenv.5`, and serves the Action & Definition Browser + TLC Workbench on port `4040`.)*
 3. Open port `4040` in the **App Preview** pane alongside `specs/alerts.qnt` to browse action definitions or click **Verify with TLC**.
 4. You can also invoke TLC directly from the terminal via `tlc -nowarning -deadlock ...` without referencing a jar path.
 
