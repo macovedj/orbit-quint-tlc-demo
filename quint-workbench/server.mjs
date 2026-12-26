@@ -7,6 +7,7 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -18,9 +19,29 @@ import path from "node:path";
 const PORT = Number(process.env.PORT ?? 4040);
 const HOST = process.env.HOST ?? "127.0.0.1";
 const WORKBENCH_DIR = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = path.resolve(WORKBENCH_DIR, "..");
+const REPO_FALLBACK = path.resolve(WORKBENCH_DIR, "..");
+const ROOT = (() => {
+  if (process.env.QUINT_WORKSPACE) return path.resolve(process.env.QUINT_WORKSPACE);
+  const cwd = process.cwd();
+  if (existsSync(path.join(cwd, "specs")) || hasQntFiles(cwd)) return cwd;
+  return REPO_FALLBACK;
+})();
 const TLA_DIR = path.join(ROOT, "tla");
+const BUNDLED_TLA_DIR = [
+  process.env.QUINT_TLA_DIR,
+  path.join(WORKBENCH_DIR, "tla"),
+  "/opt/quint-workbench/tla",
+  TLA_DIR,
+].find((d) => d && existsSync(path.join(d, "tla2tools.jar"))) || TLA_DIR;
 const HTML_PATH = path.join(WORKBENCH_DIR, "index.html");
+
+function hasQntFiles(dir) {
+  try {
+    return readdirSync(dir).some((f) => f.endsWith(".qnt"));
+  } catch {
+    return false;
+  }
+}
 
 const SPECS = {
   alerts: {
@@ -124,14 +145,71 @@ const SPECS = {
   },
 };
 
+function discoverSpecs() {
+  const catalog = {};
+  for (const [id, cfg] of Object.entries(SPECS)) {
+    if (existsSync(path.join(ROOT, cfg.path))) {
+      catalog[id] = cfg;
+    }
+  }
+  const knownPaths = new Set(Object.values(catalog).map((s) => s.path));
+  const scanDirs = [
+    { dir: path.join(ROOT, "specs"), relPrefix: "specs/" },
+    { dir: ROOT, relPrefix: "" },
+  ];
+  for (const { dir, relPrefix } of scanDirs) {
+    if (!existsSync(dir)) continue;
+    let entries = [];
+    try {
+      entries = readdirSync(dir).filter((f) => f.endsWith(".qnt")).sort();
+    } catch {
+      continue;
+    }
+    for (const file of entries) {
+      const relPath = `${relPrefix}${file}`;
+      if (knownPaths.has(relPath)) continue;
+      knownPaths.add(relPath);
+      const id = file.replace(/\.qnt$/, "");
+      const text = readFileSync(path.join(ROOT, relPath), "utf8");
+      const parsed = parseQuintSpec(text);
+      const modNames = parsed.modules.map((m) => m.name);
+      const invDefs = parsed.definitions.filter((d) => d.category === "invariant");
+      const protocolName = modNames[0] || id;
+      const runnableMods = modNames.filter((m) => existsSync(path.join(TLA_DIR, `${m}.tla`)));
+      catalog[id] = {
+        id,
+        label: runnableMods.length > 0 ? `${file} (TLC ready)` : `${file} (Spec browser)`,
+        path: relPath,
+        protocolName,
+        defaultModule: runnableMods[0] || modNames[0] || id,
+        defaultInvariant: invDefs[0]?.name || "",
+        repairedModule: runnableMods[1] || null,
+        repairedAllInvariant: invDefs[invDefs.length - 1]?.name || "",
+        allowBfsForRepaired: true,
+        modules: (runnableMods.length > 0 ? runnableMods : modNames).map((m) => ({
+          name: m,
+          label: m,
+        })),
+        invariants: invDefs.map((d) => ({
+          name: d.name,
+          group: "spec",
+          summary: (d.doc || "").split("\n")[0] || d.signature,
+        })),
+      };
+    }
+  }
+  return catalog;
+}
+
 function resolveSpec(specId, moduleName) {
-  if (specId && SPECS[specId]) return SPECS[specId];
+  const catalog = discoverSpecs();
+  if (specId && catalog[specId]) return catalog[specId];
   if (moduleName) {
-    for (const s of Object.values(SPECS)) {
+    for (const s of Object.values(catalog)) {
       if (s.modules.some((m) => m.name === moduleName)) return s;
     }
   }
-  return SPECS.alerts;
+  return catalog.alerts || Object.values(catalog)[0] || SPECS.alerts;
 }
 
 function findJdkHome() {
@@ -149,24 +227,407 @@ function findJdkHome() {
   return process.env.ORBIT_JDK_HOME || null;
 }
 
-function parseQuintOutline(text) {
-  const modules = [];
-  const symbols = [];
-  const lines = text.split("\n");
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const mod = /^\s*module\s+([A-Za-z_]\w*)/.exec(line);
-    if (mod) modules.push({ name: mod[1], line: i + 1 });
-    const sym = /^\s*(var|val|const|action|def|pure\s+def)\s+([A-Za-z_]\w*)/.exec(line);
-    if (sym) {
-      symbols.push({
-        kind: sym[1].replace(/\s+/g, " "),
-        name: sym[2],
-        line: i + 1,
-      });
+// ---------------------------------------------------------------------------
+// Rich Quint Spec Parser (Modules, Types, Vars, Helpers, Actions, Invariants)
+// ---------------------------------------------------------------------------
+
+function stripLineComment(line) {
+  let inStr = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"' && line[i - 1] !== "\\") inStr = !inStr;
+    if (!inStr && ch === "/" && line[i + 1] === "/") {
+      return { code: line.slice(0, i), comment: line.slice(i + 2).trim() };
     }
   }
-  return { modules, symbols };
+  return { code: line, comment: "" };
+}
+
+function countDelimiters(code) {
+  let brace = 0;
+  let paren = 0;
+  let bracket = 0;
+  let inStr = false;
+  for (let i = 0; i < code.length; i++) {
+    const ch = code[i];
+    if (ch === '"' && code[i - 1] !== "\\") {
+      inStr = !inStr;
+      continue;
+    }
+    if (inStr) continue;
+    if (ch === "{") brace++;
+    else if (ch === "}") brace--;
+    else if (ch === "(") paren++;
+    else if (ch === ")") paren--;
+    else if (ch === "[") bracket++;
+    else if (ch === "]") bracket--;
+  }
+  return { brace, paren, bracket };
+}
+
+function extractBalancedBlock(text, openIdx) {
+  let depth = 0;
+  let inStr = false;
+  let inLineComment = false;
+  for (let i = openIdx; i < text.length; i++) {
+    const ch = text[i];
+    if (inLineComment) {
+      if (ch === "\n") inLineComment = false;
+      continue;
+    }
+    if (inStr) {
+      if (ch === '"' && text[i - 1] !== "\\") inStr = false;
+      continue;
+    }
+    if (ch === "/" && text[i + 1] === "/") {
+      inLineComment = true;
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      continue;
+    }
+    if (ch === "{") depth++;
+    else if (ch === "}") {
+      depth--;
+      if (depth === 0) return { content: text.slice(openIdx + 1, i), endIdx: i };
+    }
+  }
+  return null;
+}
+
+function splitTopLevelCommas(text) {
+  const items = [];
+  let start = 0;
+  let brace = 0;
+  let paren = 0;
+  let bracket = 0;
+  let inStr = false;
+  let inLineComment = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inLineComment) {
+      if (ch === "\n") inLineComment = false;
+      continue;
+    }
+    if (inStr) {
+      if (ch === '"' && text[i - 1] !== "\\") inStr = false;
+      continue;
+    }
+    if (ch === "/" && text[i + 1] === "/") {
+      inLineComment = true;
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      continue;
+    }
+    if (ch === "{") brace++;
+    else if (ch === "}") brace--;
+    else if (ch === "(") paren++;
+    else if (ch === ")") paren--;
+    else if (ch === "[") bracket++;
+    else if (ch === "]") bracket--;
+    else if (ch === "," && brace === 0 && paren === 0 && bracket === 0) {
+      const part = text.slice(start, i).trim();
+      if (part) items.push(part);
+      start = i + 1;
+    }
+  }
+  const tail = text.slice(start).trim();
+  if (tail) items.push(tail);
+  return items;
+}
+
+function stripLeadingComments(expr) {
+  return expr
+    .split("\n")
+    .filter((l) => !/^\s*\/\//.test(l))
+    .join("\n")
+    .trim();
+}
+
+function parseParams(sigLine) {
+  const m = /\(([^)]*)\)/.exec(sigLine);
+  if (!m || !m[1].trim()) return [];
+  return splitTopLevelCommas(m[1]).map((p) => {
+    const idx = p.indexOf(":");
+    if (idx === -1) return { name: p.trim(), type: "" };
+    return { name: p.slice(0, idx).trim(), type: p.slice(idx + 1).trim() };
+  });
+}
+
+function parseRecordFields(source) {
+  const open = source.indexOf("{");
+  if (open === -1) return [];
+  const blk = extractBalancedBlock(source, open);
+  if (!blk) return [];
+  const fields = [];
+  for (const rawLine of blk.content.split("\n")) {
+    const { code, comment } = stripLineComment(rawLine);
+    const trimmed = code.trim().replace(/,$/, "").trim();
+    if (!trimmed) continue;
+    const fm = /^([A-Za-z_]\w*)\s*:\s*(.+)$/.exec(trimmed);
+    if (fm) {
+      fields.push({ name: fm[1], type: fm[2].trim(), doc: comment });
+    }
+  }
+  return fields;
+}
+
+function analyzeAction(source) {
+  const eqIdx = source.indexOf("=");
+  const body = eqIdx >= 0 ? source.slice(eqIdx + 1).trim() : source;
+  const guards = [];
+  const updates = [];
+  const unchanged = [];
+  const locals = [];
+  const branches = [];
+
+  // Extract top-level `val name = ...` bindings inside action block
+  const localRe = /^\s*val\s+([A-Za-z_]\w*)(?:\s*:\s*[^=]+)?\s*=\s*/gm;
+  let lm;
+  while ((lm = localRe.exec(body)) !== null) {
+    const name = lm[1];
+    // Grab until next `\n    val ` or `\n    all` or `\n    any` or `\n    nondet`
+    const rest = body.slice(lm.index + lm[0].length);
+    const stop = rest.search(/\n\s+(?:val\s+|all\s*\{|any\s*\{|nondet\s+)/);
+    const expr = (stop >= 0 ? rest.slice(0, stop) : rest.split("\n")[0]).trim();
+    locals.push({ name, expr });
+  }
+
+  // Find the main `all { ... }` block if present
+  const allMatch = /\ball\s*\{/.exec(body);
+  const anyMatch = /\bany\s*\{/.exec(body);
+
+  if (anyMatch && (!allMatch || anyMatch.index < allMatch.index)) {
+    const open = anyMatch.index + anyMatch[0].length - 1;
+    const blk = extractBalancedBlock(body, open);
+    if (blk) {
+      for (const rawItem of splitTopLevelCommas(blk.content)) {
+        const clean = stripLeadingComments(rawItem);
+        if (clean) branches.push(clean);
+      }
+    }
+  } else if (allMatch) {
+    const open = allMatch.index + allMatch[0].length - 1;
+    const blk = extractBalancedBlock(body, open);
+    if (blk) {
+      for (const rawItem of splitTopLevelCommas(blk.content)) {
+        const clean = stripLeadingComments(rawItem);
+        if (!clean) continue;
+        const upMatch = /^([A-Za-z_]\w*)'\s*=\s*([\s\S]+)$/.exec(clean);
+        if (upMatch) {
+          const varName = upMatch[1];
+          const expr = upMatch[2].trim();
+          if (expr === varName) {
+            unchanged.push(varName);
+          } else {
+            updates.push({ variable: varName, expr });
+          }
+        } else {
+          guards.push(clean);
+        }
+      }
+    }
+  }
+
+  return { guards, updates, unchanged, locals, branches };
+}
+
+function collectDocAbove(lines, startIdx) {
+  const docLines = [];
+  for (let i = startIdx - 1; i >= 0; i--) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) break;
+    if (/^\/\/\s*[-=]{3,}/.test(trimmed)) break;
+    if (trimmed.startsWith("///")) {
+      docLines.unshift(trimmed.slice(3).replace(/^ /, ""));
+    } else if (trimmed.startsWith("//")) {
+      docLines.unshift(trimmed.slice(2).replace(/^ /, ""));
+    } else {
+      break;
+    }
+  }
+  return docLines.join("\n").trim();
+}
+
+const DECL_RE =
+  /^\s*(type|const|var|action|pure\s+val|val|pure\s+def|def)\s+([A-Za-z_]\w*)\b/;
+
+function parseQuintSpec(text, invariantNames = null) {
+  const lines = text.split("\n");
+  const modules = [];
+  const definitions = [];
+  const invSet = invariantNames ? new Set(invariantNames) : null;
+
+  let currentModule = null;
+  let moduleDepth = 0;
+  let inBlockComment = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i];
+    const trimmed = rawLine.trim();
+
+    if (inBlockComment) {
+      if (trimmed.includes("*/")) inBlockComment = false;
+      continue;
+    }
+    if (trimmed.startsWith("/*")) {
+      if (!trimmed.includes("*/")) inBlockComment = true;
+      continue;
+    }
+    if (!trimmed || trimmed.startsWith("//")) continue;
+
+    // Track module entry/exit
+    const modMatch = /^\s*module\s+([A-Za-z_]\w*)/.exec(rawLine);
+    if (modMatch) {
+      currentModule = modMatch[1];
+      modules.push({ name: currentModule, line: i + 1 });
+      const { code } = stripLineComment(rawLine);
+      moduleDepth = countDelimiters(code).brace;
+      continue;
+    }
+
+    // Only parse top-level declarations inside a module (moduleDepth === 1)
+    const declMatch = moduleDepth === 1 ? DECL_RE.exec(rawLine) : null;
+    if (declMatch) {
+      const rawKind = declMatch[1].replace(/\s+/g, " ");
+      const name = declMatch[2];
+      const startIdx = i;
+      let doc = collectDocAbove(lines, startIdx);
+
+      // Scan forward until declaration is complete (balanced braces/parens/brackets
+      // AND next non-blank line at moduleDepth 1 starts a new decl / comment / `}`)
+      let brace = 0;
+      let paren = 0;
+      let bracket = 0;
+      let endIdx = startIdx;
+
+      for (let j = startIdx; j < lines.length; j++) {
+        const { code, comment } = stripLineComment(lines[j]);
+        if (j === startIdx && !doc && comment) doc = comment;
+        const d = countDelimiters(code);
+        brace += d.brace;
+        paren += d.paren;
+        bracket += d.bracket;
+        endIdx = j;
+
+        if (brace <= 0 && paren <= 0 && bracket <= 0) {
+          // If this line ends with `=` or `and` or `or` or `if (...)` or `else`, keep reading continuation lines
+          const codeTrim = code.trim();
+          const continues =
+            /[=,(]$/.test(codeTrim) ||
+            /\b(and|or|implies|else)$/.test(codeTrim) ||
+            /^\s*if\s*\(/.test(codeTrim);
+          if (!continues) {
+            // Also check if next non-empty line is deeply indented continuation (e.g. `if/else` or `and`)
+            const nextLine = lines[j + 1];
+            if (nextLine && /^\s{4,}(?!\/\/)(?!type\b|const\b|var\b|action\b|pure\b|val\b|def\b|\})/.test(nextLine)) {
+              const nextTrim = nextLine.trim();
+              if (
+                nextTrim.startsWith(".") ||
+                nextTrim.startsWith("else") ||
+                nextTrim.startsWith("implies") ||
+                nextTrim.startsWith("and ") ||
+                nextTrim.startsWith("or ") ||
+                rawKind === "val" ||
+                rawKind === "pure val" ||
+                rawKind === "def" ||
+                rawKind === "pure def"
+              ) {
+                continue;
+              }
+            }
+            break;
+          }
+        }
+      }
+
+      const source = lines.slice(startIdx, endIdx + 1).join("\n");
+      const signature = stripLineComment(lines[startIdx]).code.trim().replace(/\s*=\s*\{?$/, "").trim();
+      const isInv =
+        rawKind === "val" &&
+        (invSet ? invSet.has(name) : /:\s*bool\b/.test(signature));
+      let category = "helper";
+      if (rawKind === "action") category = "action";
+      else if (rawKind === "type") category = "type";
+      else if (rawKind === "var") category = "var";
+      else if (rawKind === "const") category = "const";
+      else if (isInv) category = "invariant";
+
+      const defObj = {
+        name,
+        kind: rawKind,
+        category,
+        module: currentModule,
+        line: startIdx + 1,
+        endLine: endIdx + 1,
+        signature,
+        doc,
+        source,
+        params: rawKind === "action" || rawKind.includes("def") ? parseParams(signature) : [],
+        fields: rawKind === "type" ? parseRecordFields(source) : [],
+        analysis: rawKind === "action" ? analyzeAction(source) : null,
+        references: [],
+        usedBy: [],
+      };
+      definitions.push(defObj);
+      i = endIdx;
+      continue;
+    }
+
+    const { code } = stripLineComment(rawLine);
+    moduleDepth += countDelimiters(code).brace;
+    if (moduleDepth <= 0) {
+      moduleDepth = 0;
+      currentModule = null;
+    }
+  }
+
+  // Compute cross-references (`references` and `usedBy`) across all declared symbols
+  const knownNames = new Set(definitions.map((d) => d.name));
+  const byName = new Map(definitions.map((d) => [d.name, d]));
+  for (const defObj of definitions) {
+    const codeOnly = defObj.source
+      .split("\n")
+      .map((l) => stripLineComment(l).code)
+      .join("\n")
+      .replace(/"[^"]*"/g, '""');
+    const refs = new Set();
+    const identRe = /\b([A-Za-z_]\w*)\b/g;
+    let im;
+    while ((im = identRe.exec(codeOnly)) !== null) {
+      const id = im[1];
+      if (id !== defObj.name && knownNames.has(id)) {
+        refs.add(id);
+      }
+    }
+    defObj.references = [...refs];
+    for (const targetName of refs) {
+      const target = byName.get(targetName);
+      if (target && !target.usedBy.includes(defObj.name)) {
+        target.usedBy.push(defObj.name);
+      }
+    }
+  }
+
+  const symbols = definitions.map((d) => ({
+    kind: d.kind,
+    category: d.category,
+    name: d.name,
+    line: d.line,
+    endLine: d.endLine,
+  }));
+
+  return { modules, symbols, definitions };
+}
+
+function parseQuintOutline(text) {
+  const parsed = parseQuintSpec(text);
+  return { modules: parsed.modules, symbols: parsed.symbols };
 }
 
 function parseNotificationRecords(rawStr, defaults = {}) {
@@ -374,8 +835,8 @@ function runTlc({ specCfg, moduleName, invariant, mode, depth, simRuns, simDepth
     const dstTla = path.join(runDir, `${moduleName}.tla`);
     const dstCfg = path.join(runDir, `${moduleName}.cfg`);
     copyFileSync(srcTla, dstTla);
-    copyFileSync(path.join(TLA_DIR, "Apalache.tla"), path.join(runDir, "Apalache.tla"));
-    copyFileSync(path.join(TLA_DIR, "Variants.tla"), path.join(runDir, "Variants.tla"));
+    copyFileSync(path.join(BUNDLED_TLA_DIR, "Apalache.tla"), path.join(runDir, "Apalache.tla"));
+    copyFileSync(path.join(BUNDLED_TLA_DIR, "Variants.tla"), path.join(runDir, "Variants.tla"));
 
     const invSym = `${moduleName}_${cfg.protocolName}_${invariant}`;
     writeFileSync(
@@ -384,7 +845,7 @@ function runTlc({ specCfg, moduleName, invariant, mode, depth, simRuns, simDepth
       "utf8",
     );
 
-    const jarPath = path.join(TLA_DIR, "tla2tools.jar");
+    const jarPath = path.join(BUNDLED_TLA_DIR, "tla2tools.jar");
     const jdkHome = findJdkHome();
 
     const javaArgs = ["-Xverify:none", "-Xmx1024m"];
@@ -548,16 +1009,24 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === "GET" && url.pathname === "/api/spec") {
+    const catalog = discoverSpecs();
     const specCfg = resolveSpec(url.searchParams.get("spec"), null);
     const fullSpecPath = path.join(ROOT, specCfg.path);
     const text = existsSync(fullSpecPath) ? readFileSync(fullSpecPath, "utf8") : "";
-    const outline = parseQuintOutline(text);
+    const parsed = parseQuintSpec(
+      text,
+      specCfg.invariants?.length ? specCfg.invariants.map((i) => i.name) : null,
+    );
+    const tlcAvailable = specCfg.modules.some((m) =>
+      existsSync(path.join(TLA_DIR, `${m.name}.tla`)),
+    );
     sendJson(res, 200, {
       specId: specCfg.id,
-      specs: Object.values(SPECS).map((s) => ({ id: s.id, label: s.label, path: s.path })),
+      specs: Object.values(catalog).map((s) => ({ id: s.id, label: s.label, path: s.path })),
       path: specCfg.path,
       text,
-      outline,
+      outline: { modules: parsed.modules, symbols: parsed.symbols },
+      definitions: parsed.definitions,
       modules: specCfg.modules,
       defaultModule: specCfg.defaultModule,
       defaultInvariant: specCfg.defaultInvariant,
@@ -566,7 +1035,7 @@ const server = http.createServer(async (req, res) => {
       allowBfsForRepaired: specCfg.allowBfsForRepaired,
       invariants: specCfg.invariants,
       jdkHome: findJdkHome(),
-      tlaReady: existsSync(path.join(TLA_DIR, "tla2tools.jar")),
+      tlaReady: existsSync(path.join(BUNDLED_TLA_DIR, "tla2tools.jar")) && tlcAvailable,
     });
     return;
   }
@@ -632,7 +1101,7 @@ const server = http.createServer(async (req, res) => {
   res.end("Not found");
 });
 
-export { SPECS, parseQuintOutline, parseTlcOutput, runTlc, runReplay, server };
+export { SPECS, discoverSpecs, parseQuintOutline, parseQuintSpec, parseTlcOutput, runTlc, runReplay, server };
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   server.listen(PORT, HOST, () => {
