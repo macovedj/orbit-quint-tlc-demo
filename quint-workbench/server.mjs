@@ -16,11 +16,32 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
-const PORT = Number(process.env.PORT ?? 4040);
-const HOST = process.env.HOST ?? "127.0.0.1";
+function parseCliArgs(argv) {
+  const out = { port: null, host: null, workspace: null, tlaDir: null };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if ((a === "--port" || a === "-p") && argv[i + 1]) {
+      out.port = Number(argv[++i]);
+    } else if (a === "--host" && argv[i + 1]) {
+      out.host = argv[++i];
+    } else if ((a === "--workspace" || a === "-w") && argv[i + 1]) {
+      out.workspace = argv[++i];
+    } else if (a === "--tla-dir" && argv[i + 1]) {
+      out.tlaDir = argv[++i];
+    } else if (!a.startsWith("-") && !out.workspace) {
+      out.workspace = a;
+    }
+  }
+  return out;
+}
+
+const CLI = parseCliArgs(process.argv.slice(2));
+const PORT = Number(CLI.port ?? process.env.PORT ?? 4040);
+const HOST = CLI.host ?? process.env.HOST ?? "127.0.0.1";
 const WORKBENCH_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_FALLBACK = path.resolve(WORKBENCH_DIR, "..");
 const ROOT = (() => {
+  if (CLI.workspace) return path.resolve(CLI.workspace);
   if (process.env.QUINT_WORKSPACE) return path.resolve(process.env.QUINT_WORKSPACE);
   const cwd = process.cwd();
   if (existsSync(path.join(cwd, "specs")) || hasQntFiles(cwd)) return cwd;
@@ -28,6 +49,7 @@ const ROOT = (() => {
 })();
 const TLA_DIR = path.join(ROOT, "tla");
 const BUNDLED_TLA_DIR = [
+  CLI.tlaDir,
   process.env.QUINT_TLA_DIR,
   path.join(WORKBENCH_DIR, "tla"),
   "/opt/quint-workbench/tla",
